@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; media-src data: blob:; script-src 'self' 'unsafe-inline'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
 <title>映鉴 · 影像授权工作台</title>
 <meta name="description" content="用《婺源晒秋》样片核对人物、场地和音乐授权，按发布渠道查看限制，导出交付清单。">
 <meta name="referrer" content="no-referrer">
@@ -2050,27 +2050,7 @@ const historyFor=(r,c)=>p.logs.filter(l=>r&&l.right===r.id||l.clip===c?.id&&l.cl
 const refreshAndSave=()=>{refreshRows();save()}
 
 
-// Keep the sample seekable even when the static server sends the full MP4 for a range request.
-const sampleVideos=new Map()
-let mediaLoad=0, retrySample=false
-function sampleVideo(source){
- if(source!==demoUrl&&source!==recutUrl)throw Error('Unknown sample')
- if(!sampleVideos.has(source)){
-  sampleVideos.set(source,(async()=>{
-   const controller=new AbortController()
-   const timer=setTimeout(()=>controller.abort(),60000)
-   try{
-    const response=await fetch(source,{mode:'same-origin',signal:controller.signal})
-    if(!response.ok||!response.headers.get('content-type')?.startsWith('video/mp4'))throw Error('Video unavailable')
-    const movie=await response.blob()
-    if(!movie.size)throw Error('Empty sample')
-    return {movie,src:URL.createObjectURL(movie)}
-   }catch(e){sampleVideos.delete(source);throw e}
-   finally{clearTimeout(timer)}
-  })())
- }
- return sampleVideos.get(source)
-}
+let retrySample=false, sampleTimer=0
 function setSampleLoad(mode){
  retrySample=mode==='retry'
  const node=$('sampleStatus')
@@ -2700,14 +2680,26 @@ function playSegment(id){
  if(rangeId===id&&running){pause();return}
  seek(getClip(id).start);rangeId=id;play()
 }
-async function loadFilm(){
- const loadId=++mediaLoad;setSampleLoad('')
+function loadFilm(){
+ clearTimeout(sampleTimer);setSampleLoad('')
+ movie.onloadeddata=null;movie.oncanplay=null;movie.onwaiting=null;movie.onplaying=null
  releaseDecoder();pause();mediaReady=false;rangeId='';lastActive=''
  const id=p.id,url=videos.get(id)||(p.recut?recutUrl:p.sample?demoUrl:null)
  movie.onloadedmetadata=null;movie.onerror=null;movie.removeAttribute('src');movie.load()
  movie.hidden=!url;$('placeholder').hidden=!!url
  $('placeholder').innerHTML=I('Film',34)+txt(p.movie||'尚未关联成片')+'<small>可以先查看剪辑信息，重开页面后请重新选择视频</small>'+btn('attach','关联成片','Link2','btn inverse')
  if(!url){sync(true);return}
+ const sample=url===demoUrl||url===recutUrl
+ if(sample){
+  const buffering=()=>{
+   clearTimeout(sampleTimer)
+   sampleTimer=setTimeout(()=>{if(!retrySample&&p.id===id&&movie.readyState<3)setSampleLoad('loading')},600)
+  }
+  movie.onloadeddata=movie.oncanplay=movie.onplaying=()=>{clearTimeout(sampleTimer);setSampleLoad('')}
+  movie.onwaiting=buffering
+  sync(true)
+  buffering()
+ }
  movie.onloadedmetadata=()=>{
   if(p.id!==id)return
   pause();mediaReady=true
@@ -2716,23 +2708,13 @@ async function loadFilm(){
  }
  movie.onerror=()=>{
   if(p.id!==id||!movie.getAttribute('src'))return
-  pause();mediaReady=false;movie.hidden=true;$('placeholder').hidden=false
+  pause();mediaReady=false
+  if(sample){clearTimeout(sampleTimer);setSampleLoad('retry');return}
+  movie.hidden=true;$('placeholder').hidden=false
   p.mediaProblem='成片无法解码，请重新关联';p.mediaReview=null;save();render()
   toast('无法读取视频，请改用 H.264 MP4。')
  }
- if(url===demoUrl||url===recutUrl){
-  const indicator=setTimeout(()=>{if(loadId===mediaLoad)setSampleLoad('loading')},500)
-  sync(true)
-  try{
-   const sample=await sampleVideo(url)
-   if(loadId!==mediaLoad||p.id!==id)return
-   setSampleLoad('')
-   movie.src=sample.src
-  }catch{
-   if(loadId===mediaLoad&&p.id===id)setSampleLoad('retry')
-   return
-  }finally{clearTimeout(indicator)}
- }else movie.src=url
+ movie.src=url
  movie.load()
 }
 movie.addEventListener('ended',()=>{if(mediaReady){p.time=Math.min(movie.currentTime,p.duration);rangeId='';pause()}})
@@ -3943,8 +3925,9 @@ async function act(k,v,el){
  case 'tryXML':$('xml').value='';parsePreview(demoXML,true);break
  case 'downXML':download(new Blob([demoXML],{type:'application/xml'}),'婺源晒秋.xml');break
  case 'downMovie':{
-   if(!sampleVideos.has(demoUrl))toast('正在准备样片…')
-   try{download((await sampleVideo(demoUrl)).movie,'婺源晒秋.mp4')}catch{toast('无法下载样片，请稍后重试')}
+   const link=document.createElement('a')
+   link.href=demoUrl;link.download='婺源晒秋.mp4'
+   document.body.appendChild(link);link.click();link.remove()
    break
  }
  case 'retrySample':loadFilm();break
